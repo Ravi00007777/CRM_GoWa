@@ -2,7 +2,9 @@
 // - Every minute, for batches where admin pressed "Send reminders" on the AlmaEd site:
 //   WhatsApp about each class starting within the next 30 minutes, and a last call ("starts in
 //   2 min, please join now") 2 minutes before (late on purpose, so admin
-//   can still move or cancel a class, or add an emergency one, before anyone is told): the
+//   can still move or cancel a class, or add an emergency one, before anyone is told; a pass missed
+//   then, with the Mac asleep or the database unreachable, still sends it up to 2 minutes after the
+//   start, as "started at"): the
 //   teacher directly (from the teacher-facing number), and every student group of the batch
 //   (from the student-facing number), each greeted by name with the time and Meet link (never the topic). Each
 //   class is claimed before sending, so everyone gets one reminder per class even across restarts.
@@ -30,7 +32,7 @@ const due = (col, from, to) => `
     AND t."isActive" AND b."archivedAt" IS NULL AND b."waReminders" -- admin's "Send reminders" switch
   ORDER BY c."scheduledAt" LIMIT 10`;
 const DUE = due('teacherWaRemindedAt', 3, 30);
-const LAST_CALL = due('lastCallWaAt', 0, 2);
+const LAST_CALL = due('lastCallWaAt', -2, 2);
 
 const time = (d) => new Date(d).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
 const firstName = (name) => String(name ?? '').trim().split(/\s+/)[0] || '';
@@ -39,11 +41,11 @@ const nameList = (names) => (names.length <= 1 ? names.join('') : `${names.slice
 // The lines both messages share: when, what, and the link. A "Test: ..." topic reads as a test, but
 // the topic itself is never sent: the planned topic often changes on the day.
 function details(row, now) {
-  const mins = Math.max(1, Math.round((new Date(row.scheduledAt).getTime() - now) / 60000));
+  const ms = new Date(row.scheduledAt).getTime() - now;
   const isTest = /^Test:/.test(row.topic ?? '');
   return {
     what: isTest ? 'test' : 'class',
-    when: `starts in ${mins} min, at ${time(row.scheduledAt)} IST.`,
+    when: ms > 0 ? `starts in ${Math.max(1, Math.round(ms / 60000))} min, at ${time(row.scheduledAt)} IST.` : `started at ${time(row.scheduledAt)} IST.`,
     rest: `Join on Google Meet: ${row.meetLink}`,
   };
 }

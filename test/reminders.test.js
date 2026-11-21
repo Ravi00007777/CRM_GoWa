@@ -45,10 +45,16 @@ test('the teacher and each student group get one WhatsApp reminder per class', a
   assert.match(sent[0].text, /meet\.google\.com\/abc-defg-hij/);
 });
 
-test('reminders go out 30 minutes before (not under 3) and a last call 2 minutes before, never hours before', () => {
+test('reminders go out 30 minutes before (not under 3) and a last call 2 minutes before (or up to 2 after, if missed), never hours before', () => {
   const src = require('fs').readFileSync(require.resolve('../src/reminders'), 'utf8');
   assert.match(src, /due\('teacherWaRemindedAt', 3, 30\)/);
-  assert.match(src, /due\('lastCallWaAt', 0, 2\)/);
+  assert.match(src, /due\('lastCallWaAt', -2, 2\)/);
+});
+
+test('a last call sent after the start says the class started', () => {
+  const row = { scheduledAt: new Date(Date.now() - 60e3), meetLink: 'x', teacher: 'Ravi', students: 'Riya Sen' };
+  assert.match(studentText(row, 'Riya Sen', Date.now(), true), /^Hi Riya,\nYour class started at .* IST\.\n.*\nPlease join now\./);
+  assert.match(teacherText(row, Date.now(), true), /Your class with Riya started at .* IST\. Please join now\./);
 });
 
 test('a test reads as a test, and the topic is never sent', () => {
