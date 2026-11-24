@@ -11,16 +11,25 @@ const assert = require('node:assert/strict');
 const people = require('../src/people');
 const gowa = require('../src/gowa');
 
-const classes = [{ id: 'c1', scheduledAt: new Date(Date.now() + 28 * 60000), students: 'Akash Verma',
-  meetLink: 'https://meet.google.com/abc-defg-hij', topic: 'Quadratic equations', teacher: 'Vishwas Rao', phone: '99342 37343', remindedAt: null }];
+// A class 55 minutes away: inside the 1-hour window only.
+const classes = [{ id: 'c1', scheduledAt: new Date(Date.now() + 55 * 60000), students: 'Akash Verma',
+  meetLink: 'https://meet.google.com/abc-defg-hij', topic: 'Quadratic equations', teacher: 'Vishwas Rao', phone: '99342 37343' }];
+const claimed = new Set(); // class_alerts_sent: "classId|kind"
 people.pool = {
   query: async (sql, args = []) => {
-    if (sql.includes('FROM "Class" c')) return { rows: classes.filter((c) => !c.remindedAt) };
+    if (sql.includes('FROM "Class" c')) {
+      // The window's minutes and kind, read back from the SQL.
+      const [from, to] = [...sql.matchAll(/interval '(-?\d+) minutes'/g)].map((m) => Number(m[1]));
+      const kind = sql.match(/a\.kind = '([^']+)'/)[1];
+      const mins = (c) => (c.scheduledAt.getTime() - Date.now()) / 60000;
+      return { rows: classes.filter((c) => mins(c) > from && mins(c) <= to && !claimed.has(`${c.id}|${kind}`)) };
+    }
     if (sql.includes('SELECT c."studentGroupJid"')) return { rows: [{ studentGroupJid: '120363000000000002@g.us', student: 'Akash Verma' }] };
-    if (sql.startsWith('UPDATE "Class"')) {
-      const c = classes.find((x) => x.id === args[0] && !x.remindedAt);
-      if (c) c.remindedAt = new Date();
-      return { rowCount: c ? 1 : 0 };
+    if (sql.startsWith('INSERT INTO class_alerts_sent')) {
+      const key = `${args[0]}|${args[1]}`;
+      if (claimed.has(key)) return { rowCount: 0 };
+      claimed.add(key);
+      return { rowCount: 1 };
     }
     throw new Error(`unexpected query: ${sql}`);
   },
@@ -28,27 +37,28 @@ people.pool = {
 const sent = [];
 gowa.sendText = async (device, jid, text) => { sent.push({ device, jid, text }); };
 
-const { remindTeachers, teacherText, studentText } = require('../src/reminders');
+const { remindTeachers, teacherText, studentText, WINDOWS } = require('../src/reminders');
 
 test('the teacher and each student group get one WhatsApp reminder per class', async () => {
   await remindTeachers();
   await remindTeachers();
   assert.equal(sent.length, 2);
   assert.deepEqual([sent[1].device, sent[1].jid], ['student', '120363000000000002@g.us']);
-  assert.match(sent[1].text, /^Hi Akash,\nYour class starts in (27|28) min, at .* IST\./);
+  assert.match(sent[1].text, /^Hi Akash,\nYour class starts in (54|55) min, at .* IST\./);
   assert.doesNotMatch(sent[1].text, /Topic|Quadratic/);
   assert.match(sent[1].text, /Join on Google Meet: https:\/\/meet\.google\.com\/abc-defg-hij/);
   assert.match(sent[1].text, /join a few minutes early/);
   assert.deepEqual([sent[0].device, sent[0].jid], ['teacher', '919934237343@s.whatsapp.net']);
-  assert.match(sent[0].text, /^Hi Vishwas,\nYour class with Akash starts in (27|28) min/);
+  assert.match(sent[0].text, /^Hi Vishwas,\nYour class with Akash starts in (54|55) min/);
   assert.doesNotMatch(sent[0].text, /Topic|Quadratic/);
   assert.match(sent[0].text, /meet\.google\.com\/abc-defg-hij/);
 });
 
-test('reminders go out 30 minutes before (not under 3) and a last call 2 minutes before (or up to 2 after, if missed), never hours before', () => {
+test('reminders go out 4 hours, an hour and 10 minutes before, each claimed with the class time', () => {
+  assert.deepEqual(WINDOWS.map((w) => [w.kind, w.from, w.to]), [['wa-4h', 225, 240], ['wa-1h', 45, 60], ['wa-10m', 0, 10]]);
   const src = require('fs').readFileSync(require.resolve('../src/reminders'), 'utf8');
-  assert.match(src, /due\('teacherWaRemindedAt', 3, 30\)/);
-  assert.match(src, /due\('lastCallWaAt', -2, 2\)/);
+  assert.match(src, /a\.at = c\."scheduledAt"/);
+  assert.match(studentText({ scheduledAt: new Date(Date.now() + 239 * 60000), meetLink: 'x' }, 'A'), /starts in about 4 hours/);
 });
 
 test('a last call sent after the start says the class started', () => {
